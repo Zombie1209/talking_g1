@@ -1,2 +1,83 @@
 # talking_g1
-Fully local speaking model for G1 unitree.
+Fully local speaking model for G1 unitree. Runs entirely on the Jetson AGX Orin, no internet needed after setup.
+
+Pipeline: microphone -> Silero VAD -> faster-whisper (GPU) -> KazLLM-8B (llama.cpp, GPU) -> Piper TTS -> headphones.
+Speaks Kazakh, Russian and English and answers in the language it was spoken to.
+
+## Start
+
+```bash
+~/talking_g1/talking_g1/scripts/start.sh
+```
+
+Wait for `[ready] dashboard: http://127.0.0.1:8000` (about 30-60 s while models load), then talk.
+Open **http://127.0.0.1:8000** to watch what it hears, how the answer is generated, and the timings.
+
+Tips:
+- Pause about a second after a sentence so it knows you finished.
+- It ignores the mic while it speaks, so wait for the reply to end before talking.
+- Very short utterances ("hi") can be misdetected; full sentences work best.
+- The first run after boot is slower while models load into memory.
+
+## Stop
+
+Press **Ctrl+C** in the terminal running `start.sh`, or from any terminal:
+
+```bash
+~/talking_g1/talking_g1/scripts/stop.sh
+```
+
+## Check that it is running
+
+```bash
+curl -s http://127.0.0.1:8080/health    # LLM server, expect {"status":"ok"}
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/   # dashboard, expect 200
+```
+
+Logs: `~/models/app.log` (assistant, if started in the background) and `~/models/llm_server.log` (LLM).
+
+## Audio devices
+
+The headset is picked by name (`Samsung`). To use another microphone or output:
+
+```bash
+G1_MIC="Maono" scripts/start.sh                 # substring of the input device name
+G1_SPK="<pulse sink name>" scripts/start.sh     # see: pactl list short sinks
+```
+
+List input names with `~/venvs/g1/bin/python -m g1voice.devices` (after `source scripts/env.sh`).
+Output goes through PulseAudio, so make the right device the default sink (or set `G1_SPK`).
+Bluetooth headsets must be in headset (HSP/HFP) mode to provide a microphone.
+
+## Settings
+
+All in `g1voice/config.py`: end-of-speech silence (`END_SILENCE_MS`), system prompt (`SYSTEM_PROMPT`),
+conversation memory (`HISTORY_TURNS`, default 6 turns), reply length (`MAX_TOKENS`), dashboard port (`G1_WEB_PORT`).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `g1voice/` | the assistant (VAD, STT, TTS, LLM client, dashboard, main loop) |
+| `scripts/start.sh`, `scripts/stop.sh` | start / stop everything |
+| `scripts/run_llm.sh`, `scripts/run_app.sh` | start the LLM server / the assistant separately |
+| `scripts/00_system_setup.sh`, `01_download_public_models.sh` | one-time setup (see below) |
+
+Installed outside the repo: models in `~/models`, Python 3.10 env in `~/venvs/g1`,
+llama.cpp in `~/src/llama.cpp`, CUDA CTranslate2 in `~/ct2`.
+
+## Troubleshooting
+
+- **Nothing heard**: check the dashboard state changes to `hearing` when you speak. If not, make sure the headset is plugged in, then restart.
+- **Nothing played**: `pactl info | grep "Default Sink"` should show the headset; fix with `pactl set-default-sink <name>`.
+- **Port 8080 or 8000 busy**: run `scripts/stop.sh`, then start again.
+- **Slow Kazakh speech recognition**: expected to be the weakest part; the Kazakh Whisper model is in `~/models/stt/kk-turbo`.
+- **Out of disk**: models and builds use about 45 GB of the 57 GB eMMC.
+
+## Rebuilding from scratch (notes)
+
+Needs JetPack 5 (CUDA 11.4). Scripts `00_system_setup.sh` (CUDA/cuDNN, needs sudo) and
+`01_download_public_models.sh` cover the system and Whisper/Piper models. Also required:
+Python 3.10 env, CTranslate2 built with CUDA for sm_87 (the pip wheel is CPU-only on aarch64),
+llama.cpp built with `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=87`, and the gated KazLLM GGUF
+(`issai/LLama-3.1-KazLLM-1.0-8B-GGUF4`, needs a HuggingFace login). Python 3.10 comes from Miniforge, not apt.
