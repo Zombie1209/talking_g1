@@ -7,6 +7,7 @@ MODELS = Path(os.environ.get("MODELS_DIR", Path.home() / "models"))
 MIC_DEVICE = os.environ.get("G1_MIC")          # substring of device name, None = system default
 SPK_DEVICE = os.environ.get("G1_SPK")
 SAMPLE_RATE = 16000
+HW_RATE = 48000                                 # native rate of the USB headset
 FRAME = 512                                     # silero frame at 16 kHz (32 ms)
 
 # VAD / endpointing
@@ -37,4 +38,5 @@ SYSTEM_PROMPT = (
     "Always answer in the same language the user spoke (Kazakh, Russian or English). "
     "Keep answers short, 1-3 sentences, plain spoken text without markdown, lists or emojis."
 )
+WEB_PORT = int(os.environ.get("G1_WEB_PORT", 8000))
 HALF_DUPLEX = True    # ignore the mic while the robot is speaking
