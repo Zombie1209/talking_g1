@@ -1,13 +1,12 @@
 """Mic -> VAD -> STT -> LLM (streaming) -> TTS -> speaker."""
+import json
 import queue
-import subprocess
 import time
 
 import numpy as np
-import sounddevice as sd
-from scipy.signal import butter, resample_poly, sosfilt, sosfilt_zi
 
 from . import config as C
+from .audio import Mic, Player, choose_devices, list_devices
 from .llm import build_messages, sentences, stream_chat
 from .stt import STT
 from .tts import TTS
@@ -15,66 +14,56 @@ from .vad import Endpointer
 from .web import bus
 
 
-def find_device(name, kind):
-    if not name:
-        return None
-    for i, d in enumerate(sd.query_devices()):
-        if name.lower() in d["name"].lower() and d[f"max_{kind}_channels"] > 0:
-            return i
-    raise SystemExit(f"audio device '{name}' not found; run: python -m g1voice.devices")
-
-
-class Player:
-    """Plays through PulseAudio via a persistent `pacat` (PortAudio cannot see the USB headset output).
-    `busy` stays True until everything queued has had time to play."""
-
-    def __init__(self):
-        cmd = ["pacat", "--playback", "--raw", "--format=s16le", f"--rate={C.HW_RATE}",
-               "--channels=2", "--latency-msec=60", "--client-name=g1voice"]
-        if C.SPK_DEVICE:
-            cmd.append(f"--device={C.SPK_DEVICE}")
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-        self.end = 0.0
-
-    def put(self, audio, sr):
-        out = resample_poly(audio, C.HW_RATE, sr)
-        pcm = (np.clip(out, -1, 1) * 32767).astype(np.int16)
-        pcm = np.repeat(pcm[:, None], 2, axis=1)
-        self.end = max(self.end, time.monotonic()) + len(pcm) / C.HW_RATE
-        self.proc.stdin.write(pcm.tobytes())
-        self.proc.stdin.flush()
-
-    @property
-    def busy(self):
-        return time.monotonic() < self.end + 0.3
+def switch(mic, player, want: dict):
+    """Apply a device choice from the dashboard or startup; falls back to the browser if it fails."""
+    for key, dev in (("input", mic), ("output", player)):
+        new = want.get(key)
+        if new and new != dev.id:
+            try:
+                dev.open(new)
+            except Exception as e:          # PortAudio and OS errors: stay running
+                print(f"[audio] cannot open {new}: {e}", flush=True)
+                bus.emit("log", text=f"cannot open {new}: {e}")
+                dev.open("browser")
+    bus.emit("devices", input=mic.id, output=player.id)
+    print(f"[audio] input={mic.id} output={player.id}", flush=True)
 
 
 def main():
     print("[init] loading models...", flush=True)
-    stt, tts, player, ep = STT(), TTS(), Player(), Endpointer()
+    stt, tts, ep = STT(), TTS(), Endpointer()
     stt.warmup(); tts.warmup()
     history = []
-    frames = queue.Queue()
+    mic, player = Mic(), Player()
+    want_mic, want_spk = choose_devices()
 
-    # The ALSA default device garbles 16 kHz mono, so capture at the native rate and decimate.
-    k = C.HW_RATE // C.SAMPLE_RATE
-    sos = butter(8, 0.45 * C.SAMPLE_RATE, fs=C.HW_RATE, output="sos")
-    zi = [sosfilt_zi(sos) * 0.0]
-
-    def cb(indata, n, t, status):
-        y, zi[0] = sosfilt(sos, indata[:, 0].astype(np.float64), zi=zi[0])
-        frames.put(y[::k].astype(np.float32))
-
-    mic = find_device(C.MIC_DEVICE, "input")
-    channels = min(2, sd.query_devices(mic, "input")["max_input_channels"])    # mono mics have 1
+    bus.list_devices = list_devices
+    bus.on_audio = mic.feed_browser
     bus.serve(port=C.WEB_PORT)
+    switch(mic, player, {"input": want_mic, "output": want_spk})
     print(f"[ready] dashboard: http://127.0.0.1:{C.WEB_PORT}  -  speak (Ctrl+C to quit)", flush=True)
     bus.emit("state", state="listening")
-    hearing = False
-    with sd.InputStream(samplerate=C.HW_RATE, channels=channels, blocksize=C.FRAME * k,
-                        dtype="float32", device=mic, callback=cb):
+    hearing, level, last_level = False, 0.0, 0.0
+    try:
         while True:
-            f = frames.get()
+            if not bus.requests.empty():
+                want = bus.requests.get()
+                switch(mic, player, want)
+                try:
+                    C.DEVICE_FILE.write_text(json.dumps({"input": mic.id, "output": player.id}))
+                except OSError as e:
+                    print(f"[audio] choice not saved: {e}", flush=True)
+                ep.reset()
+                hearing = False
+                bus.emit("state", state="listening")
+            try:
+                f = mic.frames.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            level = max(level, float(np.abs(f).max()))
+            if time.monotonic() - last_level > 0.2:
+                bus.emit("level", v=level)
+                level, last_level = 0.0, time.monotonic()
             if C.HALF_DUPLEX and player.busy:
                 ep.reset()
                 continue
@@ -127,8 +116,6 @@ def main():
             except OSError as e:        # LLM server down or timed out: stay alive
                 print(f"[error] reply failed: {e}", flush=True)
                 bus.emit("log", text=f"reply failed: {e}")
-                if isinstance(e, BrokenPipeError):
-                    player = Player()   # pacat died (PulseAudio restart, device unplugged)
             dt = tlast - tstart if tlast else 0       # LLM time only, not TTS after the last token
             bus.emit("bot_end", ttft=ttft, tps=(ntok - 1) / dt if dt > 0 and ntok > 1 else None)
             if reply:
@@ -138,10 +125,12 @@ def main():
             del history[:-2 * C.HISTORY_TURNS]
             while player.busy:
                 time.sleep(0.05)
-            while not frames.empty():       # drop audio captured while speaking
-                frames.get_nowait()
+            mic.drain()                     # drop audio captured while speaking
             ep.reset()
             bus.emit("state", state="listening")
+    finally:
+        mic.close()
+        player.close()
 
 
 if __name__ == "__main__":

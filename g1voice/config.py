@@ -4,8 +4,12 @@ from pathlib import Path
 MODELS = Path(os.environ.get("MODELS_DIR", Path.home() / "models"))
 
 # audio
-MIC_DEVICE = os.environ.get("G1_MIC")          # substring of device name, None = system default
+# Devices are picked on the dashboard and remembered; G1_MIC / G1_SPK (substring of name, or "browser")
+# override that for one run.
+MIC_DEVICE = os.environ.get("G1_MIC")
 SPK_DEVICE = os.environ.get("G1_SPK")
+PREFERRED_MIC = "Samsung"                       # used when nothing else was chosen
+DEVICE_FILE = MODELS / "devices.json"
 SAMPLE_RATE = 16000
 HW_RATE = 48000                                 # native rate of the USB headset
 FRAME = 512                                     # silero frame at 16 kHz (32 ms)

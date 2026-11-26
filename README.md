@@ -36,17 +36,31 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/   # dashboard, e
 
 Logs: `~/models/app.log` (assistant, if started in the background) and `~/models/llm_server.log` (LLM).
 
-## Audio devices
+## Using it from your laptop
 
-The headset is picked by name (`Samsung`). To use another microphone or output:
+On the laptop, forward the dashboard port and keep that connection open:
 
 ```bash
-G1_MIC="Maono" scripts/start.sh                 # substring of the input device name
-G1_SPK="<pulse sink name>" scripts/start.sh     # see: pactl list short sinks
+ssh -L 8000:127.0.0.1:8000 <user>@<jetson-address>
 ```
 
-List input names with `~/venvs/g1/bin/python -m g1voice.devices` (after `source scripts/env.sh`).
-Output goes through PulseAudio, so make the right device the default sink (or set `G1_SPK`).
+Open http://127.0.0.1:8000, choose **This browser** as microphone and speaker, press **Connect browser audio**
+and allow the microphone. Use headphones. Browsers only allow the microphone on `127.0.0.1`/`localhost` (or HTTPS),
+so go through the tunnel rather than the Jetson's address.
+
+## Audio devices
+
+Pick the microphone and speaker in the menus on the dashboard; the choice is remembered in `~/models/devices.json`.
+The bar next to the microphone menu shows whether it picks up sound. Open a menu again to find a newly plugged
+device. Entries marked "(direct)" are opened without PulseAudio (the Samsung headset has to be used this way for
+input). With no saved choice the Samsung headset is used if present, otherwise the browser.
+
+For one run, override with a part of the device name or `browser`:
+
+```bash
+G1_MIC="Maono" G1_SPK="browser" scripts/start.sh
+```
+
 Bluetooth headsets must be in headset (HSP/HFP) mode to provide a microphone.
 
 ## Voices
@@ -93,8 +107,8 @@ llama.cpp in `~/src/llama.cpp`, CUDA CTranslate2 in `~/ct2`.
 
 ## Troubleshooting
 
-- **Nothing heard**: check the dashboard state changes to `hearing` when you speak. If not, make sure the headset is plugged in, then restart.
-- **Nothing played**: `pactl info | grep "Default Sink"` should show the headset; fix with `pactl set-default-sink <name>`.
+- **Nothing heard**: check the dashboard state changes to `hearing` when you speak. If not, check the microphone menu and its level bar.
+- **Nothing played**: check the speaker menu. In a browser, press **Connect browser audio** first.
 - **Port 8080 or 8000 busy**: run `scripts/stop.sh`, then start again.
 - **Slow Kazakh speech recognition**: expected to be the weakest part; the Kazakh Whisper model is in `~/models/stt/kk-turbo`.
 - **Out of disk**: models and builds use about 45 GB of the 57 GB eMMC.
