@@ -49,6 +49,19 @@ List input names with `~/venvs/g1/bin/python -m g1voice.devices` (after `source 
 Output goes through PulseAudio, so make the right device the default sink (or set `G1_SPK`).
 Bluetooth headsets must be in headset (HSP/HFP) mode to provide a microphone.
 
+## Voices
+
+Set the defaults in `VOICES` (`g1voice/config.py`) or override for one run:
+
+```bash
+G1_VOICE_RU=ru/ru_RU-dmitri-medium.onnx G1_VOICE_EN=supertonic:F1 G1_VOICE_KK="kk/kk_KZ-issai-high.onnx#3" scripts/start.sh
+```
+
+Piper voices are `.onnx` files under `~/models/tts` (Kazakh has speakers `#0` to `#5`).
+`supertonic:F1`-`F5` / `M1`-`M5` are Supertonic 3 voices (Russian and English only, OpenRAIL-M license). They need
+`pip install supertonic`, download about 400 MB on first use, and take a few times longer to start speaking.
+Listening samples, if generated, are in `~/models/bench/voices`.
+
 ## STT benchmark
 
 ```bash
@@ -59,6 +72,7 @@ source scripts/env.sh
 
 Test your own recordings with `--data DIR`, where `DIR/manifest.tsv` has one `file<TAB>kk|ru|en<TAB>reference text`
 per line. `-v` prints each transcript, `--json FILE` saves the results.
+`--clip 1.0` keeps only the first second of speech in each clip, to test language detection on short utterances.
 
 ## Settings
 

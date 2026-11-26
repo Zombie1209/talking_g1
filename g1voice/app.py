@@ -8,7 +8,7 @@ import sounddevice as sd
 from scipy.signal import butter, resample_poly, sosfilt, sosfilt_zi
 
 from . import config as C
-from .llm import sentences, stream_chat
+from .llm import build_messages, sentences, stream_chat
 from .stt import STT
 from .tts import TTS
 from .vad import Endpointer
@@ -40,13 +40,13 @@ class Player:
         out = resample_poly(audio, C.HW_RATE, sr)
         pcm = (np.clip(out, -1, 1) * 32767).astype(np.int16)
         pcm = np.repeat(pcm[:, None], 2, axis=1)
-        self.end = max(self.end, time.time()) + len(pcm) / C.HW_RATE
+        self.end = max(self.end, time.monotonic()) + len(pcm) / C.HW_RATE
         self.proc.stdin.write(pcm.tobytes())
         self.proc.stdin.flush()
 
     @property
     def busy(self):
-        return time.time() < self.end + 0.3
+        return time.monotonic() < self.end + 0.3
 
 
 def main():
@@ -66,11 +66,12 @@ def main():
         frames.put(y[::k].astype(np.float32))
 
     mic = find_device(C.MIC_DEVICE, "input")
+    channels = min(2, sd.query_devices(mic, "input")["max_input_channels"])    # mono mics have 1
     bus.serve(port=C.WEB_PORT)
     print(f"[ready] dashboard: http://127.0.0.1:{C.WEB_PORT}  -  speak (Ctrl+C to quit)", flush=True)
     bus.emit("state", state="listening")
     hearing = False
-    with sd.InputStream(samplerate=C.HW_RATE, channels=2, blocksize=C.FRAME * k,
+    with sd.InputStream(samplerate=C.HW_RATE, channels=channels, blocksize=C.FRAME * k,
                         dtype="float32", device=mic, callback=cb):
         while True:
             f = frames.get()
@@ -85,45 +86,55 @@ def main():
                 continue
             hearing = False
             bus.emit("state", state="transcribing")
-            t0 = time.time()
+            t0 = time.monotonic()
             lang, text = stt.transcribe(audio)
             if not text:
                 bus.emit("state", state="listening")
                 continue
-            t1 = time.time()
+            t1 = time.monotonic()
             print(f"\n[you/{lang}] {text}   (stt {t1 - t0:.2f}s)", flush=True)
             bus.emit("user", lang=lang, text=text, stt=t1 - t0)
             history.append({"role": "user", "content": text})
-            msgs = [{"role": "system", "content": C.SYSTEM_PROMPT}] + history[-2 * C.HISTORY_TURNS:]
+            msgs = build_messages(history, lang)
             bus.emit("state", state="thinking")
             bus.emit("bot_start")
-            reply, first, ttft, ntok, tstart = [], True, None, 0, None
+            reply, first, ttft, ntok, tstart, tlast = [], True, None, 0, None, None
 
             def tokens():
-                nonlocal ttft, ntok, tstart
+                nonlocal ttft, ntok, tstart, tlast
                 for tok in stream_chat(msgs):
                     if ttft is None:
-                        ttft, tstart = time.time() - t1, time.time()
+                        ttft, tstart = time.monotonic() - t1, time.monotonic()
                     ntok += 1
+                    tlast = time.monotonic()
                     bus.emit("token", t=tok)
                     yield tok
 
-            for sent in sentences(tokens()):
-                reply.append(sent)
-                sl = tts.guess_lang(sent, lang)
-                for a, sr in tts.synth(sent, sl):
-                    if first:
-                        lat = time.time() - t0
-                        print(f"[latency] first audio {lat:.2f}s after speech end", flush=True)
-                        bus.emit("latency", s=lat)
-                        bus.emit("state", state="speaking")
-                        first = False
-                    player.put(a, sr)
-                print(f"[bot/{sl}] {sent}", flush=True)
-                bus.emit("sentence", lang=sl, text=sent)
-            dt = (time.time() - tstart) if tstart else 0
+            try:
+                for sent in sentences(tokens()):
+                    sl = tts.guess_lang(sent, lang)
+                    for audio_chunk, sr in tts.synth(sent, sl):
+                        if first:
+                            lat = time.monotonic() - t0
+                            print(f"[latency] first audio {lat:.2f}s after speech end", flush=True)
+                            bus.emit("latency", s=lat)
+                            bus.emit("state", state="speaking")
+                            first = False
+                        player.put(audio_chunk, sr)
+                    reply.append(sent)
+                    print(f"[bot/{sl}] {sent}", flush=True)
+                    bus.emit("sentence", lang=sl, text=sent)
+            except OSError as e:        # LLM server down or timed out: stay alive
+                print(f"[error] reply failed: {e}", flush=True)
+                bus.emit("log", text=f"reply failed: {e}")
+                if isinstance(e, BrokenPipeError):
+                    player = Player()   # pacat died (PulseAudio restart, device unplugged)
+            dt = tlast - tstart if tlast else 0       # LLM time only, not TTS after the last token
             bus.emit("bot_end", ttft=ttft, tps=(ntok - 1) / dt if dt > 0 and ntok > 1 else None)
-            history.append({"role": "assistant", "content": " ".join(reply)})
+            if reply:
+                history.append({"role": "assistant", "content": " ".join(reply)})
+            else:
+                history.pop()
             del history[:-2 * C.HISTORY_TURNS]
             while player.busy:
                 time.sleep(0.05)

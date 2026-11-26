@@ -8,6 +8,14 @@ from . import config as C
 _SPLIT = re.compile(r"(?<=[.!?…])\s+|\n+")
 
 
+def build_messages(history, lang):
+    """System prompt plus recent turns. The latest one names the reply language, because the
+    model otherwise tends to keep the language of earlier turns."""
+    msgs = [{"role": "system", "content": C.SYSTEM_PROMPT}] + history[-2 * C.HISTORY_TURNS:]
+    msgs[-1] = {"role": "user", "content": f"{msgs[-1]['content']} {C.REPLY_TAG[lang]}"}
+    return msgs
+
+
 def stream_chat(messages):
     body = json.dumps({"messages": messages, "stream": True, "max_tokens": C.MAX_TOKENS,
                        "temperature": 0.7, "top_p": 0.9}).encode()
@@ -17,23 +25,29 @@ def stream_chat(messages):
             line = line.decode().strip()
             if not line.startswith("data:") or line.endswith("[DONE]"):
                 continue
-            delta = json.loads(line[5:])["choices"][0].get("delta", {}).get("content")
+            choices = json.loads(line[5:]).get("choices") or [{}]
+            delta = choices[0].get("delta", {}).get("content")
             if delta:
                 yield delta
 
 
 def sentences(token_iter):
-    """Group streamed tokens into speakable chunks (sentence ends, or long clauses)."""
-    buf = ""
+    """Group streamed tokens into speakable chunks (sentence ends, or long clauses).
+    The first chunk may end at a comma much sooner, so that speech starts early."""
+    buf, first = "", True
     for tok in token_iter:
         buf += tok
         parts = _SPLIT.split(buf)
         for p in parts[:-1]:
             if p.strip():
                 yield p.strip()
+                first = False
         buf = parts[-1]
-        if len(buf) > 160 and "," in buf:
-            head, _, buf = buf.rpartition(",")
-            yield head.strip() + ","
+        # ", " rather than "," so that decimals like 2,7 stay whole
+        if len(buf) > (50 if first else 160) and ", " in buf:
+            head, _, buf = buf.rpartition(", ")
+            if head.strip():
+                yield head.strip() + ","
+                first = False
     if buf.strip():
         yield buf.strip()

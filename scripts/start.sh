@@ -8,6 +8,9 @@ else
   nohup scripts/run_llm.sh > ~/models/llm_server.log 2>&1 &
   LLM_PID=$!
   trap '[ -n "$LLM_PID" ] && kill $LLM_PID 2>/dev/null' EXIT
-  until curl -s -m 2 http://127.0.0.1:8080/health | grep -q ok; do sleep 2; done
+  until curl -s -m 2 http://127.0.0.1:8080/health | grep -q ok; do
+    kill -0 $LLM_PID 2>/dev/null || { echo "[start] LLM server exited, see ~/models/llm_server.log"; exit 1; }
+    sleep 2
+  done
 fi
 scripts/run_app.sh

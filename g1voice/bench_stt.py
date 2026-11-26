@@ -118,6 +118,9 @@ def main():
     ap.add_argument("--data", type=Path, default=FLEURS_DIR, help="folder with manifest.tsv")
     ap.add_argument("--fetch", type=int, metavar="N", help="download N FLEURS clips per language into --data, then exit")
     ap.add_argument("--limit", type=int, help="use at most this many clips per language")
+    ap.add_argument("--clip", type=float, metavar="SEC",
+                    help="keep only SEC seconds from where speech starts, to test short utterances "
+                         "(compare language detection only; references stay full length)")
     ap.add_argument("--json", type=Path, help="also write summary and per-clip results here")
     ap.add_argument("-v", "--verbose", action="store_true", help="print every reference and hypothesis")
     a = ap.parse_args()
@@ -143,6 +146,10 @@ def main():
     results = []
     for i, (path, lang, ref) in enumerate(items, 1):
         audio = decode_audio(str(path), sampling_rate=C.SAMPLE_RATE)
+        if a.clip:
+            on = np.flatnonzero(np.abs(audio) > 0.08 * np.abs(audio).max())
+            start = on[0] if len(on) else 0
+            audio = audio[start:start + int(a.clip * C.SAMPLE_RATE)]
         t0 = time.time()
         detected, hyp = stt.transcribe(audio)      # same call as the app
         dt = time.time() - t0
