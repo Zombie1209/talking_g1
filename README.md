@@ -88,6 +88,10 @@ Test your own recordings with `--data DIR`, where `DIR/manifest.tsv` has one `fi
 per line. `-v` prints each transcript, `--json FILE` saves the results.
 `--clip 1.0` keeps only the first second of speech in each clip, to test language detection on short utterances.
 
+## How it works
+
+[docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) explains each stage and has a study plan with exercises.
+
 ## Settings
 
 All in `g1voice/config.py`: end-of-speech silence (`END_SILENCE_MS`), system prompt (`SYSTEM_PROMPT`),
