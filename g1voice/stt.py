@@ -22,8 +22,9 @@ class STT:
         best = {l: p for l, p in probs if l in C.LANGS}
         return max(best, key=best.get) if best else "en"
 
-    def transcribe(self, audio: np.ndarray):
-        lang = self.detect(audio)
+    def transcribe(self, audio: np.ndarray, lang: str = None):
+        """`lang` skips detection (used by the benchmark)."""
+        lang = lang or self.detect(audio)
         model = self.kk if lang == "kk" else self.generic
         segs, _ = model.transcribe(
             audio, language=lang, beam_size=1, vad_filter=False,

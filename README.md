@@ -49,6 +49,17 @@ List input names with `~/venvs/g1/bin/python -m g1voice.devices` (after `source 
 Output goes through PulseAudio, so make the right device the default sink (or set `G1_SPK`).
 Bluetooth headsets must be in headset (HSP/HFP) mode to provide a microphone.
 
+## STT benchmark
+
+```bash
+source scripts/env.sh
+~/venvs/g1/bin/python -m g1voice.bench_stt --fetch 50   # once: 50 FLEURS clips per language into ~/models/bench
+~/venvs/g1/bin/python -m g1voice.bench_stt              # WER/CER, language detection, speed per language
+```
+
+Test your own recordings with `--data DIR`, where `DIR/manifest.tsv` has one `file<TAB>kk|ru|en<TAB>reference text`
+per line. `-v` prints each transcript, `--json FILE` saves the results.
+
 ## Settings
 
 All in `g1voice/config.py`: end-of-speech silence (`END_SILENCE_MS`), system prompt (`SYSTEM_PROMPT`),
