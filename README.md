@@ -1,182 +1,199 @@
 # talking_g1
 
-A fully local voice assistant for the Unitree G1. It runs on a Jetson AGX Orin
-without internet access after setup.
+A local voice assistant for the Unitree G1, developed on a Jetson AGX Orin 64 GB.
+It listens and replies in Kazakh, Russian, and English. Once the models are
+installed, speech recognition, reply generation, and playback run without
+internet access.
 
-**Work in progress.** The assistant has been tested on the Jetson, and its first
-run on the Unitree G1 robot is still pending.
+**Status:** Work in progress. Audio has been tested on the Jetson with a wired
+USB-C headset and through the browser dashboard. The assistant has yet to run
+on the Unitree G1 itself.
 
-Pipeline: microphone -> Silero VAD -> Whisper / GigaAM -> local llama.cpp server -> Piper TTS -> speaker.
-Speaks Kazakh, Russian and English and answers in the language it was spoken to.
-
-## Start
-
-```bash
-~/talking_g1/talking_g1/scripts/start.sh
+```text
+Microphone → Silero VAD → Whisper / GigaAM → llama.cpp → Piper → Speaker
 ```
 
-Wait for `[ready] dashboard: http://127.0.0.1:8000` (about 30-60 s while models load), then talk.
-Open **http://127.0.0.1:8000** to watch what it hears, how the answer is generated, and the timings.
+## Quick start
 
-Tips:
-- Pause about a second after a sentence so it knows you finished.
-- It ignores the mic while it speaks, so wait for the reply to end before talking.
-- Very short utterances ("hi") can be misdetected; full sentences work best.
-- The first run after boot is slower while models load into memory.
-- The assistant calculates explicit integer multiplication and short Kazakh square questions locally.
-
-## Stop
-
-Press **Ctrl+C** in the terminal running `start.sh`, or from any terminal:
+From the repository root on a configured Jetson:
 
 ```bash
-~/talking_g1/talking_g1/scripts/stop.sh
+./scripts/start.sh
 ```
 
-## Check that it is running
+Wait for the `[ready]` message, then open the
+[dashboard](http://127.0.0.1:8000/). It shows the microphone level, recognized
+text, streamed replies, and timing. Model loading can take tens of seconds.
+
+Pause briefly after speaking and wait for the assistant to finish before
+speaking again. The default end-of-speech pause is 900 ms. Very short replies
+can be assigned the wrong language.
+
+Press **Ctrl+C** in the launch terminal to stop the assistant. The launcher
+also stops the LLM server if it started that server. To stop both processes,
+run `./scripts/stop.sh`. The stop script matches local `llama-server` processes
+by name, so use the launch terminal if you run other llama.cpp services.
+
+### Use a laptop microphone and speakers
+
+Run this on your laptop and leave the SSH connection open:
 
 ```bash
-curl -s http://127.0.0.1:8080/health    # LLM server, expect {"status":"ok"}
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8000/   # dashboard, expect 200
+ssh -N -L 8000:127.0.0.1:8000 USER@JETSON_ADDRESS
 ```
 
-Logs: `~/models/app.log` (assistant, if started in the background) and `~/models/llm_server.log` (LLM).
+Open [http://127.0.0.1:8000/](http://127.0.0.1:8000/) on the laptop. Select
+**This browser** for the microphone and speaker, click **Connect browser audio**,
+and allow microphone access. Headphones help prevent the reply from feeding
+back into the microphone.
 
-## Using it from your laptop
+### Use Jetson audio devices
 
-On the laptop, forward the dashboard port and keep that connection open:
+Choose devices in the dashboard or set `G1_MIC` and `G1_SPK` for one run.
+Both accept a device name or a substring, as well as `browser`. The dashboard
+saves selections in `~/models/devices.json` by default. A matching Samsung
+headset is preferred for input when there is no saved or explicit choice.
+For the tested Samsung USB-C headset, use the **(direct)** input and PulseAudio
+output.
+
+### Reduce background chatter
 
 ```bash
-ssh -L 8000:127.0.0.1:8000 <user>@<jetson-address>
+G1_MIC_MIN_DBFS=-38 ./scripts/start.sh
 ```
 
-Open http://127.0.0.1:8000, choose **This browser** as microphone and speaker, press **Connect browser audio**
-and allow the microphone. Use headphones. Browsers only allow the microphone on `127.0.0.1`/`localhost` (or HTTPS),
-so go through the tunnel rather than the Jetson's address.
+The microphone level floor is off by default. When enabled, quiet speech cannot
+start or extend a turn. The assistant keeps quiet syllables within the turn and
+up to 160 ms after the last speech above the floor. Browser audio requests
+automatic gain control off in this mode.
 
-## Audio devices
+Start at `-38` dBFS. Try `-34` if background talk still extends replies or
+`-42` if your own quieter words get cut off. The floor works best when your
+voice is louder than the background. It cannot separate voices speaking over
+one another at similar levels.
 
-Pick the microphone and speaker in the menus on the dashboard; the choice is remembered in `~/models/devices.json`.
-The bar next to the microphone menu shows whether it picks up sound. Open a menu again to find a newly plugged
-device. Entries marked "(direct)" are opened without PulseAudio (the Samsung headset has to be used this way for
-input). With no saved choice the Samsung headset is used if present, otherwise the browser.
+## Models and voices
 
-For one run, override with a part of the device name or `browser`:
+### Speech recognition
+
+Stock Whisper large-v3-turbo detects the language and handles Russian and
+English. The default `G1_KK_STT=auto` uses
+[GigaAM multilingual int8](https://huggingface.co/i2z1/gigaam-multilingual-ctc-onnx-int8)
+on the CPU when installed. It handles Kazakh and cross-checks short or uncertain
+inputs. The Kazakh Whisper fine-tune provides fallback recognition.
+
+Set `G1_KK_STT=gigaam` to require GigaAM or `G1_KK_STT=whisper` to use the
+original two-Whisper pipeline.
+
+### Language model
+
+The default is [KazLLM-8B](https://huggingface.co/issai/LLama-3.1-KazLLM-1.0-8B-GGUF4).
+The launcher expects its GGUF at
+`~/models/llm/checkpoints_llama8b_031224_18900-Q4_K_M.gguf`.
+Set `G1_LLM_MODEL` to use another compatible GGUF. The launcher uses a 4096-token
+context and disables thinking for spoken replies.
+
+For example, after downloading the text-only
+[Qwen3.5-4B-Kazakh Q4_K_M weights](https://huggingface.co/mradermacher/Qwen3.5-4B-Kazakh-GGUF)
+to a path of your choice:
 
 ```bash
-G1_MIC="Maono" G1_SPK="browser" scripts/start.sh
+G1_LLM_MODEL=/path/to/Qwen3.5-4B-Kazakh.Q4_K_M.gguf ./scripts/start.sh
 ```
 
-Bluetooth headsets must be in headset (HSP/HFP) mode to provide a microphone.
+Stop the previous server before switching. The launcher reuses a healthy server
+on port 8080 and reports the active model at startup. Explicit integer
+multiplication and supported Kazakh square questions are calculated locally.
 
-If quieter background conversations trigger replies or get appended to your
-speech, try a microphone level floor:
+### Speech synthesis
+
+| Language | Default Piper voice |
+| --- | --- |
+| Kazakh | ISSAI, speaker `#0` |
+| Russian | Ruslan |
+| English | Bryce |
+
+Override a voice for one run with `G1_VOICE_KK`, `G1_VOICE_RU`, or
+`G1_VOICE_EN`. Use the path relative to `~/models/tts` and append `#speaker`
+for a multi-speaker model:
 
 ```bash
-G1_MIC_MIN_DBFS=-38 scripts/start.sh
+G1_VOICE_KK="kk/kk_KZ-issai-high.onnx#3" ./scripts/start.sh
 ```
 
-The floor is off by default. When enabled, speech below that level cannot start
-a turn or keep it open. The assistant keeps quiet syllables inside the turn
-and a 160 ms tail after the last speech frame above the floor. The browser mic
-requests automatic gain control off in this mode. Try a higher floor such as
-`-34` if the background still triggers replies, or a lower floor such as
-`-42` if parts of your own speech go missing. This helps when the foreground
-voice is louder than the background. Overlapping or similarly loud voices can
-still be transcribed.
+Kazakh playback spells out numbers and applies pronunciation aliases for names
+such as `Unitree G1`. The dashboard shows the original text. Voice pacing is
+configured in [g1voice/config.py](g1voice/config.py). Russian and English can
+also use Supertonic 3 with the optional `supertonic` package and a voice such
+as `supertonic:F1`. Its first run downloads the model.
 
-## Kazakh recognition and replies
+## Jetson setup
 
-The assistant uses local GigaAM on the CPU for Kazakh and checks its transcription
-on short or uncertain inputs. Whisper handles Russian and English and provides a
-Kazakh fallback. To compare with the original routing, start with `G1_KK_STT=whisper`.
-The default `auto` supports existing Whisper-only installations. Set
-`G1_KK_STT=gigaam` to require the additional recognizer at startup.
-[GigaAM int8 model and vocabulary](https://huggingface.co/i2z1/gigaam-multilingual-ctc-onnx-int8)
+The development setup uses JetPack 5 (L4T 35.4.1), CUDA 11.4, and Miniforge
+Python 3.10. A clean installation on a second Jetson has not been verified.
 
-On a new Jetson, `scripts/01_download_public_models.sh` fetches the GigaAM model
-and vocabulary alongside the Whisper and Piper assets. Install its runtime in the voice environment:
+| Component | Expected location |
+| --- | --- |
+| Python environment | `~/venvs/g1` |
+| CUDA build of CTranslate2 | `~/ct2` |
+| CUDA build of llama.cpp | `~/src/llama.cpp/build/bin/llama-server` |
+| Model files | `~/models` |
 
-```bash
-~/venvs/g1/bin/python -m pip install --only-binary=:all: --no-deps sherpa-onnx==2.0.4 sherpa-onnx-core==2.0.4
-```
+- Keep the custom CUDA build of CTranslate2 when installing faster-whisper.
+  The aarch64 pip wheel runs on the CPU. Build llama.cpp with
+  `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=87`.
+- The Python environment uses NumPy, SciPy, sounddevice, ONNX Runtime,
+  faster-whisper, Piper TTS, and Lingua. The older
+  [system setup script](scripts/00_system_setup.sh) lists Jetson system
+  packages and tries to install Python through a PPA. The tested Python
+  environment was created with Miniforge.
+- Run `./scripts/01_download_public_models.sh` to get Whisper, GigaAM, and the
+  default Piper voices. For GigaAM, also install its runtime:
 
-To try ISSAI's Qwen3.5-4B-Kazakh locally, point the launcher at its text Q4_K_M GGUF.
-Stop an existing server first because the launcher reuses a healthy server on port 8080.
+  ```bash
+  ~/venvs/g1/bin/python -m pip install --only-binary=:all: --no-deps \
+    sherpa-onnx==2.0.4 sherpa-onnx-core==2.0.4
+  ```
 
-```bash
-G1_QWEN_GGUF=/path/to/Qwen3.5-4B-Kazakh.Q4_K_M.gguf scripts/start.sh
-```
+- Download the LLM GGUF separately. KazLLM requires Hugging Face access and
+  its model card lists a CC BY-NC 4.0 license. Check each model's upstream
+  terms before redistributing its weights. Check disk space before downloading
+  or building.
 
-The Qwen launcher uses a 4096-token context and disables thinking for spoken replies.
-An ordinary start uses KazLLM. [Qwen3.5-4B-Kazakh GGUF weights](https://huggingface.co/mradermacher/Qwen3.5-4B-Kazakh-GGUF)
-
-## Voices
-
-Set the defaults in `VOICES` (`g1voice/config.py`) or override for one run:
-
-```bash
-G1_VOICE_RU=ru/ru_RU-dmitri-medium.onnx G1_VOICE_EN=supertonic:F1 G1_VOICE_KK="kk/kk_KZ-issai-high.onnx#3" scripts/start.sh
-```
-
-Piper voices are `.onnx` files under `~/models/tts` (Kazakh has speakers `#0` to `#5`).
-The default male voices (`kk` `#0`, `ru` `ruslan`, `en` `bryce`) use per-voice pacing and
-comma pauses configured in `PIPER_PACING` (`g1voice/config.py`).
-Kazakh speech uses pronunciation aliases for names like `Unitree G1` (plus a phonetic
-Cyrillic fallback for other Latin words) while the dashboard shows the original spelling.
-The aliases are in `g1voice/tts.py`.
-Kazakh speech also spells out numbers such as `1433`, `%` (`пайыз`), `°C` (`градус`), and
-reads decimal digits after `үтір`. The dashboard keeps the original digits.
-`supertonic:F1`-`F5` / `M1`-`M5` are Supertonic 3 voices (Russian and English only, OpenRAIL-M license). They need
-`pip install supertonic`, download about 400 MB on first use, and take a few times longer to start speaking.
-Listening samples, if generated, are in `~/models/bench/voices`.
-
-## STT benchmark
+## Benchmark speech recognition
 
 ```bash
 source scripts/env.sh
-~/venvs/g1/bin/python -m g1voice.bench_stt --fetch 50   # once: 50 FLEURS clips per language into ~/models/bench
-~/venvs/g1/bin/python -m g1voice.bench_stt              # WER/CER, language detection, speed per language
+~/venvs/g1/bin/python -m g1voice.bench_stt --fetch 50
+~/venvs/g1/bin/python -m g1voice.bench_stt
 ```
 
-Test your own recordings with `--data DIR`, where `DIR/manifest.tsv` has one `file<TAB>kk|ru|en<TAB>reference text`
-per line. `-v` prints each transcript, `--json FILE` saves the results.
-`--clip 1.0` keeps only the first second of speech in each clip, to test language detection on short utterances.
+The first command downloads 50 [FLEURS](https://huggingface.co/datasets/google/fleurs)
+clips per language into `~/models/bench/fleurs` by default. The benchmark
+reports word and character error rates, language identification accuracy,
+and decoding latency.
 
-## How it works
-
-[docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md) explains each stage and has a study plan with exercises.
-
-## Settings
-
-All in `g1voice/config.py`: end-of-speech silence (`END_SILENCE_MS`), system prompt (`SYSTEM_PROMPT`),
-conversation memory (`HISTORY_TURNS`, default 6 turns), reply length (`MAX_TOKENS`), dashboard port (`G1_WEB_PORT`).
-
-## Layout
-
-| Path | What |
-|---|---|
-| `g1voice/` | the assistant (VAD, STT, TTS, LLM client, dashboard, main loop) |
-| `scripts/start.sh`, `scripts/stop.sh` | start / stop everything |
-| `scripts/run_llm.sh`, `scripts/run_app.sh` | start the LLM server / the assistant separately |
-| `scripts/00_system_setup.sh`, `01_download_public_models.sh` | one-time setup (see below) |
-
-Installed outside the repo: models in `~/models`, Python 3.10 env in `~/venvs/g1`,
-llama.cpp in `~/src/llama.cpp`, CUDA CTranslate2 in `~/ct2`.
+Use `--clip 1.0` to check language identification on short clips. Use
+`--data DIR` for your own recordings. Put the relative audio path, language
+(`kk`, `ru`, or `en`), and reference text in `DIR/manifest.tsv`, separated by
+tabs. Use `-v` to show transcripts and `--json FILE` to save results.
 
 ## Troubleshooting
 
-- **Nothing heard**: check the dashboard state changes to `hearing` when you speak. If not, check the microphone menu and its level bar.
-- **Nothing played**: check the speaker menu. In a browser, press **Connect browser audio** first.
-- **Port 8080 or 8000 busy**: run `scripts/stop.sh`, then start again.
-- **Kazakh recognition**: the startup log identifies the active recognizer. GigaAM reads its assets from
-  `~/models/stt/gigaam-multilingual`; the Kazakh Whisper fallback lives in `~/models/stt/kk-turbo`.
-- **Out of disk**: models and builds use about 45 GB of the 57 GB eMMC.
+| Symptom | Check |
+| --- | --- |
+| The dashboard stays on `listening` | Check device selection and microphone level. If using a level floor, try a lower value. |
+| The dashboard transcribes you but playback is silent | Check the speaker selection. For browser audio, reconnect after an assistant restart. |
+| The LLM server fails to start | Check the GGUF path and `~/models/llm_server.log`. |
+| You selected a different GGUF but replies seem unchanged | Check the `active LLM model` line. Stop the reused server before relaunching. |
 
-## Rebuilding from scratch (notes)
+Check both local services from the Jetson:
 
-Needs JetPack 5 (CUDA 11.4). Scripts `00_system_setup.sh` (CUDA/cuDNN, needs sudo) and
-`01_download_public_models.sh` cover the system and Whisper/Piper models. Also required:
-Python 3.10 env, CTranslate2 built with CUDA for sm_87 (the pip wheel is CPU-only on aarch64),
-llama.cpp built with `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=87`, and the gated KazLLM GGUF
-(`issai/LLama-3.1-KazLLM-1.0-8B-GGUF4`, needs a HuggingFace login). Python 3.10 comes from Miniforge, not apt.
+```bash
+curl -fsS http://127.0.0.1:8080/health
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/
+```
+
+[How it works](docs/HOW_IT_WORKS.md) describes the pipeline and has exercises
+for exploring each stage. The assistant source is in [g1voice/](g1voice/),
+and the launch and setup scripts are in [scripts/](scripts/).
