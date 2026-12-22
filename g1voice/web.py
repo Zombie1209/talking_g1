@@ -146,7 +146,10 @@ class Bus:
             def do_POST(self):
                 url = urlsplit(self.path)
                 client = parse_qs(url.query).get("client", [""])[0]
-                size = int(self.headers.get("Content-Length") or 0)
+                try:
+                    size = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    return self._reply(400)
                 # the custom header cannot be sent cross-site without a CORS preflight we never grant
                 if not self._local() or self.headers.get("X-G1") != "1" or not 0 <= size <= 1 << 20:
                     return self._reply(403)
