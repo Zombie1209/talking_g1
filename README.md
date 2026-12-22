@@ -1,5 +1,10 @@
 # talking_g1
-Fully local speaking model for G1 unitree. Runs entirely on the Jetson AGX Orin, no internet needed after setup.
+
+A fully local voice assistant for the Unitree G1. It runs on a Jetson AGX Orin
+without internet access after setup.
+
+**Work in progress.** The assistant has been tested on the Jetson, and its first
+run on the Unitree G1 robot is still pending.
 
 Pipeline: microphone -> Silero VAD -> Whisper / GigaAM -> local llama.cpp server -> Piper TTS -> speaker.
 Speaks Kazakh, Russian and English and answers in the language it was spoken to.
