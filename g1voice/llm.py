@@ -11,14 +11,17 @@ _SPLIT = re.compile(r"(?<=[.!?…])\s+|\n+")
 def build_messages(history, lang):
     """System prompt plus recent turns. The latest one names the reply language, because the
     model otherwise tends to keep the language of earlier turns."""
-    msgs = [{"role": "system", "content": C.SYSTEM_PROMPT}] + history[-2 * C.HISTORY_TURNS:]
+    tail = history[-(2 * C.HISTORY_TURNS - 1):]
+    while tail and tail[0]["role"] != "user":
+        tail = tail[1:]
+    msgs = [{"role": "system", "content": C.SYSTEM_PROMPT}] + tail
     msgs[-1] = {"role": "user", "content": f"{msgs[-1]['content']} {C.REPLY_TAG[lang]}"}
     return msgs
 
 
 def stream_chat(messages):
     body = json.dumps({"messages": messages, "stream": True, "max_tokens": C.MAX_TOKENS,
-                       "temperature": 0.7, "top_p": 0.9}).encode()
+                       "temperature": 0.45, "top_p": 0.9}).encode()
     req = urllib.request.Request(C.LLM_URL, body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=120) as r:
         for line in r:

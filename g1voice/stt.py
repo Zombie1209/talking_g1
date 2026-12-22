@@ -1,8 +1,9 @@
-"""Two Whisper models: stock turbo (language ID + ru/en) and Kazakh fine-tune.
+"""Whisper language detection and ru/en, GigaAM for Kazakh with a Whisper fallback.
 
 One encoder pass costs about 0.6 s on the Orin, so the encoding used for language ID is reused
 for ru/en decoding. Utterances are under 30 s (one Whisper window), which keeps this simple.
 """
+import re
 import zlib
 
 import numpy as np
@@ -15,6 +16,29 @@ from . import config as C
 
 # Stock Whisper often hears short Kazakh as a related language.
 _TURKIC = ("tr", "tt", "uz", "az", "ba", "tk")
+_KAZAKH = re.compile("[әғқңөұүһі]", re.I)
+_CYRILLIC = re.compile("[а-яёәғқңөұүһі]", re.I)
+_MIXED_WORD = re.compile(r"[a-z][а-яёәғқңөұүһі]|[а-яёәғқңөұүһі][a-z]", re.I)
+
+
+def _load_gigaam():
+    if C.KK_STT not in ("auto", "gigaam", "whisper"):
+        raise ValueError("G1_KK_STT must be auto, gigaam or whisper")
+    if C.KK_STT == "whisper":
+        return None
+    model, tokens = C.GIGAAM_DIR / "model.int8.onnx", C.GIGAAM_DIR / "tokens.txt"
+    try:
+        import sherpa_onnx
+        if not (model.is_file() and tokens.is_file()):
+            raise FileNotFoundError(C.GIGAAM_DIR)
+    except (ImportError, FileNotFoundError) as e:
+        if C.KK_STT == "gigaam":
+            raise
+        print(f"[stt] using Whisper only: {e}", flush=True)
+        return None
+    print("[stt] Kazakh GigaAM multilingual (int8, CPU)", flush=True)
+    return sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
+        model=str(model), tokens=str(tokens), num_threads=4, provider="cpu")
 
 
 def _device():
@@ -27,6 +51,7 @@ class STT:
         print(f"[stt] device={dev} compute={ct}", flush=True)
         self.generic = WhisperModel(str(C.STT_GENERIC), device=dev, compute_type=ct)
         self.kk = WhisperModel(str(C.STT_KK), device=dev, compute_type=ct)
+        self.gigaam = _load_gigaam()
 
     @staticmethod
     def _encode(model, audio):
@@ -67,7 +92,22 @@ class STT:
         probs = {} if lang else self._probs(enc)
         lang = lang or max(probs, key=probs.get)
 
-        if probs and probs[lang] < C.LID_SURE and probs["kk"] >= C.LID_KK_PLAUSIBLE:
+        uncertain = bool(probs) and probs[lang] < C.LID_SURE
+        short = len(audio) <= C.SHORT_LID_S * C.SAMPLE_RATE
+        if self.gigaam and (lang == "kk" or (probs and (uncertain or short))):
+            stream = self.gigaam.create_stream()
+            stream.accept_waveform(C.SAMPLE_RATE, audio)
+            self.gigaam.decode_streams([stream])
+            text = stream.result.text.strip()
+            # Code-switching between complete words is valid. Script changes inside a
+            # word indicate unreliable spelling from the multilingual character decoder.
+            mixed = _MIXED_WORD.search(text)
+            if not mixed and _CYRILLIC.search(text) and (lang == "kk" or _KAZAKH.search(text)):
+                return "kk", text
+            if mixed and uncertain:
+                return "kk", self._decode(self.kk, self._encode(self.kk, audio), audio, "kk")[0]
+
+        if uncertain and probs["kk"] >= C.LID_KK_PLAUSIBLE:
             # unsure: let both models try and keep the more confident transcript
             other = max(("ru", "en"), key=probs.get)
             kk_text, kk_score = self._decode(self.kk, self._encode(self.kk, audio), audio, "kk")

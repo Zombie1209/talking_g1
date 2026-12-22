@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 from . import config as C
+from .arithmetic import answer as arithmetic_answer
 from .audio import Mic, Player, choose_devices, list_devices
 from .llm import build_messages, sentences, stream_chat
 from .stt import STT
@@ -25,7 +26,7 @@ def switch(mic, player, want: dict):
                 print(f"[audio] cannot open {new}: {e}", flush=True)
                 bus.emit("log", text=f"cannot open {new}: {e}")
                 dev.open("browser")
-    bus.emit("devices", input=mic.id, output=player.id)
+    bus.emit("devices", input=mic.id, output=player.id, mic_auto_gain=C.MIC_MIN_DBFS is None)
     print(f"[audio] input={mic.id} output={player.id}", flush=True)
 
 
@@ -85,13 +86,14 @@ def main():
             bus.emit("user", lang=lang, text=text, stt=t1 - t0)
             history.append({"role": "user", "content": text})
             msgs = build_messages(history, lang)
+            calculation = arithmetic_answer(text, lang)
             bus.emit("state", state="thinking")
             bus.emit("bot_start")
             reply, first, ttft, ntok, tstart, tlast = [], True, None, 0, None, None
 
             def tokens():
                 nonlocal ttft, ntok, tstart, tlast
-                for tok in stream_chat(msgs):
+                for tok in (calculation,) if calculation is not None else stream_chat(msgs):
                     if ttft is None:
                         ttft, tstart = time.monotonic() - t1, time.monotonic()
                     ntok += 1
@@ -101,18 +103,18 @@ def main():
 
             try:
                 for sent in sentences(tokens()):
-                    sl = tts.guess_lang(sent, lang)
-                    for audio_chunk, sr in tts.synth(sent, sl):
-                        if first:
-                            lat = time.monotonic() - t0
-                            print(f"[latency] first audio {lat:.2f}s after speech end", flush=True)
-                            bus.emit("latency", s=lat)
-                            bus.emit("state", state="speaking")
-                            first = False
-                        player.put(audio_chunk, sr)
+                    for spoken, sl in tts.speech_chunks(sent, lang):
+                        for audio_chunk, sr in tts.synth(spoken, sl):
+                            if first:
+                                lat = time.monotonic() - t0
+                                print(f"[latency] first audio {lat:.2f}s after speech end", flush=True)
+                                bus.emit("latency", s=lat)
+                                bus.emit("state", state="speaking")
+                                first = False
+                            player.put(audio_chunk, sr)
+                        print(f"[bot/{sl}] {spoken}", flush=True)
+                        bus.emit("sentence", lang=sl, text=spoken)
                     reply.append(sent)
-                    print(f"[bot/{sl}] {sent}", flush=True)
-                    bus.emit("sentence", lang=sl, text=sent)
             except OSError as e:        # LLM server down or timed out: stay alive
                 print(f"[error] reply failed: {e}", flush=True)
                 bus.emit("log", text=f"reply failed: {e}")

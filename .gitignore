@@ -2,6 +2,20 @@ __pycache__/
 *.pyc
 .venv/
 models/
+records/
+tmux-client-*.log
 *.gguf
 *.onnx
 *.bin
+
+# Local agent instructions and handoffs
+AGENTS.md
+CLAUDE.md
+/.agents/
+/.claude/
+/.codex/
+/docs/HANDOFF.md
+
+# Local evaluation and submission files
+/kazakh_tts_*ratings.json
+/competition.docx

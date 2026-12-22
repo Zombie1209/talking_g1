@@ -1,7 +1,7 @@
 # talking_g1
 Fully local speaking model for G1 unitree. Runs entirely on the Jetson AGX Orin, no internet needed after setup.
 
-Pipeline: microphone -> Silero VAD -> faster-whisper (GPU) -> KazLLM-8B (llama.cpp, GPU) -> Piper TTS -> headphones.
+Pipeline: microphone -> Silero VAD -> Whisper / GigaAM -> local llama.cpp server -> Piper TTS -> speaker.
 Speaks Kazakh, Russian and English and answers in the language it was spoken to.
 
 ## Start
@@ -18,6 +18,7 @@ Tips:
 - It ignores the mic while it speaks, so wait for the reply to end before talking.
 - Very short utterances ("hi") can be misdetected; full sentences work best.
 - The first run after boot is slower while models load into memory.
+- The assistant calculates explicit integer multiplication and short Kazakh square questions locally.
 
 ## Stop
 
@@ -63,6 +64,48 @@ G1_MIC="Maono" G1_SPK="browser" scripts/start.sh
 
 Bluetooth headsets must be in headset (HSP/HFP) mode to provide a microphone.
 
+If quieter background conversations trigger replies or get appended to your
+speech, try a microphone level floor:
+
+```bash
+G1_MIC_MIN_DBFS=-38 scripts/start.sh
+```
+
+The floor is off by default. When enabled, speech below that level cannot start
+a turn or keep it open. The assistant keeps quiet syllables inside the turn
+and a 160 ms tail after the last speech frame above the floor. The browser mic
+requests automatic gain control off in this mode. Try a higher floor such as
+`-34` if the background still triggers replies, or a lower floor such as
+`-42` if parts of your own speech go missing. This helps when the foreground
+voice is louder than the background. Overlapping or similarly loud voices can
+still be transcribed.
+
+## Kazakh recognition and replies
+
+The assistant uses local GigaAM on the CPU for Kazakh and checks its transcription
+on short or uncertain inputs. Whisper handles Russian and English and provides a
+Kazakh fallback. To compare with the original routing, start with `G1_KK_STT=whisper`.
+The default `auto` supports existing Whisper-only installations. Set
+`G1_KK_STT=gigaam` to require the additional recognizer at startup.
+[GigaAM int8 model and vocabulary](https://huggingface.co/i2z1/gigaam-multilingual-ctc-onnx-int8)
+
+On a new Jetson, `scripts/01_download_public_models.sh` fetches the GigaAM model
+and vocabulary alongside the Whisper and Piper assets. Install its runtime in the voice environment:
+
+```bash
+~/venvs/g1/bin/python -m pip install --only-binary=:all: --no-deps sherpa-onnx==2.0.4 sherpa-onnx-core==2.0.4
+```
+
+To try ISSAI's Qwen3.5-4B-Kazakh locally, point the launcher at its text Q4_K_M GGUF.
+Stop an existing server first because the launcher reuses a healthy server on port 8080.
+
+```bash
+G1_QWEN_GGUF=/path/to/Qwen3.5-4B-Kazakh.Q4_K_M.gguf scripts/start.sh
+```
+
+The Qwen launcher uses a 4096-token context and disables thinking for spoken replies.
+An ordinary start uses KazLLM. [Qwen3.5-4B-Kazakh GGUF weights](https://huggingface.co/mradermacher/Qwen3.5-4B-Kazakh-GGUF)
+
 ## Voices
 
 Set the defaults in `VOICES` (`g1voice/config.py`) or override for one run:
@@ -72,6 +115,13 @@ G1_VOICE_RU=ru/ru_RU-dmitri-medium.onnx G1_VOICE_EN=supertonic:F1 G1_VOICE_KK="k
 ```
 
 Piper voices are `.onnx` files under `~/models/tts` (Kazakh has speakers `#0` to `#5`).
+The default male voices (`kk` `#0`, `ru` `ruslan`, `en` `bryce`) use per-voice pacing and
+comma pauses configured in `PIPER_PACING` (`g1voice/config.py`).
+Kazakh speech uses pronunciation aliases for names like `Unitree G1` (plus a phonetic
+Cyrillic fallback for other Latin words) while the dashboard shows the original spelling.
+The aliases are in `g1voice/tts.py`.
+Kazakh speech also spells out numbers such as `1433`, `%` (`пайыз`), `°C` (`градус`), and
+reads decimal digits after `үтір`. The dashboard keeps the original digits.
 `supertonic:F1`-`F5` / `M1`-`M5` are Supertonic 3 voices (Russian and English only, OpenRAIL-M license). They need
 `pip install supertonic`, download about 400 MB on first use, and take a few times longer to start speaking.
 Listening samples, if generated, are in `~/models/bench/voices`.
@@ -114,7 +164,8 @@ llama.cpp in `~/src/llama.cpp`, CUDA CTranslate2 in `~/ct2`.
 - **Nothing heard**: check the dashboard state changes to `hearing` when you speak. If not, check the microphone menu and its level bar.
 - **Nothing played**: check the speaker menu. In a browser, press **Connect browser audio** first.
 - **Port 8080 or 8000 busy**: run `scripts/stop.sh`, then start again.
-- **Slow Kazakh speech recognition**: expected to be the weakest part; the Kazakh Whisper model is in `~/models/stt/kk-turbo`.
+- **Kazakh recognition**: the startup log identifies the active recognizer. GigaAM reads its assets from
+  `~/models/stt/gigaam-multilingual`; the Kazakh Whisper fallback lives in `~/models/stt/kk-turbo`.
 - **Out of disk**: models and builds use about 45 GB of the 57 GB eMMC.
 
 ## Rebuilding from scratch (notes)

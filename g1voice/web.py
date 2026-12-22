@@ -65,7 +65,7 @@ let stream=null,node=null;
 function stopCapture(why){capturing=false;if(node)node.disconnect();if(stream)stream.getTracks().forEach(t=>t.stop());node=stream=null;pending=[];hint();if(why)$('hint').textContent=why}
 $('conn').onclick=async()=>{try{
  ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();await ctx.resume();
- stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,autoGainControl:true}});
+ stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,autoGainControl:sel.mic_auto_gain!==false}});
  await post('/claim?client='+me);
  const src=ctx.createMediaStreamSource(stream);node=ctx.createScriptProcessor(4096,1,1);
  const step=ctx.sampleRate/16000;let sum=0,n=0,pos=0;

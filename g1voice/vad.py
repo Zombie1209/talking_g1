@@ -40,6 +40,10 @@ class Endpointer:
         self.min_frames = int(C.MIN_SPEECH_MS / ms)
         self.max_frames = int(C.MAX_UTTERANCE_S * 1000 / ms)
         self.pre = deque(maxlen=int(C.PRE_ROLL_MS / ms))
+        if C.MIC_MIN_DBFS is not None and not -100 <= C.MIC_MIN_DBFS < 0:
+            raise ValueError("G1_MIC_MIN_DBFS must be between -100 and 0 (exclusive of 0)")
+        self.min_rms = 10 ** (C.MIC_MIN_DBFS / 20) if C.MIC_MIN_DBFS is not None else None
+        self.keep_tail = round(160 / ms)
         self.reset()
 
     def reset(self):
@@ -49,20 +53,27 @@ class Endpointer:
 
     def push(self, frame: np.ndarray):
         p = self.vad.prob(frame)
+        speech = p >= C.VAD_THRESHOLD
+        if speech and self.min_rms is not None:
+            speech = np.sqrt(np.mean(frame * frame)) >= self.min_rms
         if not self.active:
             self.pre.append(frame)
-            if p >= C.VAD_THRESHOLD:
+            if speech:
                 self.active, self.silence, self.speech = True, 0, 1
                 self.buf = list(self.pre)
             return None
         self.buf.append(frame)
-        if p >= C.VAD_THRESHOLD:
+        if speech:
             self.speech += 1
             self.silence = 0
         else:
             self.silence += 1
         if self.silence >= self.end_frames or len(self.buf) >= self.max_frames:
             audio = np.concatenate(self.buf)
+            if self.min_rms is not None and self.silence > self.keep_tail:
+                # Keep soft syllables within the turn and a short tail after
+                # the last loud speech frame. Silence distant speech after it.
+                audio[-(self.silence - self.keep_tail) * C.FRAME:] = 0
             ok = self.speech >= self.min_frames
             self.reset()
             return audio if ok else None

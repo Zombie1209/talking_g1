@@ -77,7 +77,9 @@ It runs via **faster-whisper**, which uses **CTranslate2** (a fast C++ inference
 - `self.generic` (`~/models/stt/turbo`): stock Whisper `large-v3-turbo`, used for language detection and for Russian and English.
 - `self.kk` (`~/models/stt/kk-turbo`): a Kazakh fine-tune of Whisper turbo, used for Kazakh.
 
-**Language-ID rules in `stt.py`.** When an utterance arrives, `STT.transcribe` runs `self.generic`'s encoder once (`_encode`), then inspects its language probabilities (`_probs`):
+**Kazakh recognition.** With the optional GigaAM assets installed, the CPU recognizer checks Kazakh candidates, utterances up to three seconds, and uncertain language predictions. The app uses its Cyrillic transcription when Whisper predicts Kazakh or the text contains Kazakh-specific letters. Alternating Latin and Cyrillic letters inside a word can signal a faulty transcript. The Kazakh Whisper fine-tune can retry those utterances. The Kazakh and Russian words in a code-switched sentence can otherwise pass through together.
+
+**Whisper language-ID and fallback rules in `stt.py`.** When an utterance arrives, `STT.transcribe` runs `self.generic`'s encoder once (`_encode`) and computes language probabilities (`_probs`). If GigaAM is unavailable or its result is inconclusive, Whisper uses these rules:
 1. It keeps only `kk`, `ru`, and `en`, and adds the probabilities of six related Turkic languages (`tr`, `tt`, `uz`, `az`, `ba`, `tk`) into `kk`. Then it rescales the three numbers to sum to `1.0`.
 2. If the top language is below `LID_SURE` (`0.9`) **and** Kazakh probability is at least `LID_KK_PLAUSIBLE` (`0.1`), the detector is unsure. Both models decode the audio (`self.kk` as Kazakh, `self.generic` as the stronger of Russian or English). Each gets an average **log-probability** score (how confident the model was in its own words; closer to `0` is better). Kazakh wins if `kk_score > score - LID_KK_BONUS` (`0.3`).
 3. Otherwise, the top language wins directly: `self.kk` encodes and decodes Kazakh, or `self.generic` decodes Russian/English.
