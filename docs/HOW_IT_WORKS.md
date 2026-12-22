@@ -55,7 +55,7 @@ This project uses **Silero VAD** (`silero_vad_v6.onnx`), a small neural network 
 **Endpointing** turns that stream of probabilities into one complete utterance:
 - A frame counts as speech when its probability is at least `VAD_THRESHOLD` (`0.5`).
 - While waiting for speech, a short ring buffer keeps the last `PRE_ROLL_MS` (`300` ms) of audio (**pre-roll**). When speech starts, that buffer is included so the first syllable is not clipped off.
-- Once speech is active, `END_SILENCE_MS` (`600` ms) of continuous non-speech ends the utterance.
+- Once speech is active, `END_SILENCE_MS` (`900` ms) of continuous non-speech ends the utterance.
 - Utterances with less than `MIN_SPEECH_MS` (`250` ms) of speech are thrown away to ignore clicks or coughs.
 - Any utterance is cut off at `MAX_UTTERANCE_S` (`25` s).
 
@@ -104,8 +104,8 @@ Decoding uses `STT_BEAM = 1` (**greedy search**: pick the single best next piece
 - **Tokens.** LLMs do not read raw letters or whole sentences directly. They split text into **tokens** (common words or word pieces). `MAX_TOKENS = 200` caps each reply so answers stay brief.
 - **Quantization.** Model weights are usually 16-bit numbers. This project uses a 4-bit **quantized** file in **GGUF** format (`LLama-3.1-KazLLM-1.0-8B-GGUF4`). Storing each weight in 4 bits cuts memory use and speeds up generation on the Jetson.
 - **History and system prompt.** `build_messages` starts every request with `SYSTEM_PROMPT` (telling the model it is a friendly G1 robot, to keep replies to 1–3 plain spoken sentences without markdown or emojis). Then it appends the last `HISTORY_TURNS = 6` turns (up to 12 user and assistant messages).
-- **The reply-language tag.** `build_messages` appends a short instruction from `REPLY_TAG`—`(Қазақша жауап бер.)`, `(Ответь по-русски.)`, or `(Answer in English.)`—to the latest user message only. That tag is never saved into `history`.
-- **Streaming.** `stream_chat` sends `stream: True` (with `temperature: 0.7` and `top_p: 0.9`, which control randomness). The server sends back tokens one by one as soon as they are computed, instead of waiting for the full reply.
+- **The reply-language tag.** `build_messages` appends a short instruction from `REPLY_TAG`—`(Қазақша жауап бер, шетел сөздерін де кириллицамен жаз.)`, `(Ответь по-русски.)`, or `(Answer in English.)`—to the latest user message only. That tag is never saved into `history`.
+- **Streaming.** `stream_chat` sends `stream: True` (with `temperature: 0.45` and `top_p: 0.9`, which control randomness). The server sends back tokens one by one as soon as they are computed, instead of waiting for the full reply.
 
 **Why it is done this way.** Without `REPLY_TAG`, an LLM with multilingual history tends to stay in the language of earlier turns even after you switch languages. Keeping the tag out of saved history stops old tags from piling up. Streaming lets the next stage (speech synthesis) begin while the LLM is still thinking.
 
@@ -119,15 +119,15 @@ Decoding uses `STT_BEAM = 1` (**greedy search**: pick the single best next piece
 
 **What it does.** **TTS** (Text-to-Speech) turns reply text into spoken audio.
 
-The default engine is **Piper**, a fast neural TTS system running ONNX voice models on the CPU. One voice is loaded per language (`kk_KZ-issai-high.onnx#0`, `ru_RU-irina-medium.onnx`, `en_US-lessac-medium.onnx`; Kazakh has speakers `#0` through `#5`). An optional engine, **Supertonic 3** (`supertonic:F1`–`M5`), can be selected for Russian or English via environment variables, though it has no Kazakh voice and runs about 10x slower on this CPU.
+The default engine is **Piper**, a fast neural TTS system running ONNX voice models on the CPU. One voice is loaded per language (`kk_KZ-issai-high.onnx#0`, `ru_RU-ruslan-medium.onnx`, `en_US-bryce-medium.onnx`; Kazakh has speakers `#0` through `#5`). An optional engine, **Supertonic 3** (`supertonic:F1`–`M5`), can be selected for Russian or English via environment variables, though it has no Kazakh voice and runs about 10x slower on this CPU.
 
 - **Phonemes and text cleaning.** Piper converts written text into **phonemes** (the basic sound units of a language) and turns those phonemes into a waveform. Symbols like `*`, `#`, `_`, or emojis confuse pronunciation, so `clean()` strips them before synthesis.
 - **Sentence chunking.** `sentences()` in `g1voice/llm.py` watches the incoming LLM token stream and emits a chunk as soon as it sees a sentence ending (`.`, `!`, `?`, `…` followed by whitespace) or a newline. For long sentences without punctuation, it also splits at `, ` (comma plus space, keeping decimals like `2,7` intact) once the buffer passes 50 characters on the first chunk, or 160 characters on later chunks.
 - **Voice routing.** Before speaking each chunk, `TTS.guess_lang` checks which voice should read it:
-  1. If there are no Cyrillic letters, it picks `"en"` (if Latin letters are present) or falls back to the user's language.
-  2. If Kazakh-only letters (`әғқңөұүһі`) make up more than 4% of the Cyrillic letters, it picks `"kk"`. (The 4% threshold prevents a single Kazakh name inside a Russian sentence from switching voices.)
-  3. If the user's language was already `"kk"` or `"ru"`, it keeps that language.
-  4. Otherwise, it asks the `lingua` statistical language detector, defaulting to `"ru"`.
+  1. If the user's language is `"kk"`, it stays on `"kk"` so foreign/Latin words do not switch mid-reply to the English speaker (Kazakh playback uses pronunciation aliases and a phonetic Cyrillic fallback).
+  2. Otherwise, if there are no Cyrillic letters, it picks `"en"` (if Latin letters are present) or falls back to the user's language.
+  3. If Kazakh-only letters (`әғқңөұүһі`) make up more than 4% of the Cyrillic letters, it picks `"kk"`. (The 4% threshold prevents a single Kazakh name inside a Russian sentence from switching voices.)
+  4. If the user's language was `"ru"`, it keeps `"ru"`; otherwise it asks the `lingua` statistical language detector, defaulting to `"ru"`.
 
 **Why it is done this way.** Waiting for the LLM to finish all 1–3 sentences before speaking would add seconds of awkward silence. Splitting on the first sentence or comma lets the robot start talking early. Voice routing prevents a Russian voice from trying to read Kazakh letters (or vice versa) if the LLM slips into another language.
 
@@ -143,7 +143,7 @@ The default engine is **Piper**, a fast neural TTS system running ONNX voice mod
 **What it does.** `g1voice/app.py`, `g1voice/audio.py`, and `g1voice/web.py` tie the models together into a responsive, interactive loop.
 
 - **Latency budget.** From the moment you finish speaking to the first sound out of the speaker, time is spent in five places:
-  1. **Endpointing pause:** 600 ms (`END_SILENCE_MS`) while VAD confirms you stopped talking.
+  1. **Endpointing pause:** 900 ms (`END_SILENCE_MS`) while VAD confirms you stopped talking.
   2. **STT:** encoding and decoding your speech on the GPU.
   3. **LLM first chunk:** time to first token (**TTFT**) plus enough tokens to reach the first sentence end or early comma.
   4. **TTS first chunk:** synthesizing that first chunk on the CPU.
